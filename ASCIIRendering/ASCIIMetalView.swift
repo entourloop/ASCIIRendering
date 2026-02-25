@@ -74,7 +74,7 @@ final class ASCIIMetalCoordinator: NSObject, MTKViewDelegate {
     func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) {
         lastViewSize = size
         // Recalculate grid to keep cells roughly square (assuming ~2:1 char aspect)
-        let scale   = view.window?.backingScaleFactor ?? 2.0
+        let scale   = view.window?.screen.scale ?? 2.0
         let pts     = CGSize(width: size.width / scale, height: size.height / scale)
         let cols    = max(1, Int(pts.width  / 10))   // ~10pt per cell wide
         let rows    = max(1, Int(pts.height / 18))   // ~18pt per cell tall
