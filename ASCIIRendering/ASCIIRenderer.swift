@@ -17,7 +17,7 @@ class ASCIIRenderer {
     private(set) var rows: Int = 45
 
     /// Flat row-major brightness buffer, length = columns * rows.
-    private(set) var brightness: [Float] = []
+    var brightness: [Float] = []
 
     init() {
         brightness = [Float](repeating: 0, count: columns * rows)
@@ -46,9 +46,9 @@ class ASCIIRenderer {
 
 class TorusRenderer: ASCIIRenderer {
 
-    // Torus parameters (in normalised scene units)
-    private let R: Float = 2.0   // distance from tube centre to torus centre
-    private let r: Float = 0.8   // tube radius
+    // Torus parameters (in normalised scene units) — 20% smaller than original
+    private let R: Float = 1.6   // distance from tube centre to torus centre
+    private let r: Float = 0.64  // tube radius
 
     override func update(time: Float) {
         let A = time * 0.9          // rotation around x
@@ -59,33 +59,34 @@ class TorusRenderer: ASCIIRenderer {
 
         for i in brightness.indices { brightness[i] = 0 }
 
-        // For each pixel column/row cast a ray and test the torus
-        for row in 0 ..< rows {
-            for col in 0 ..< columns {
-                // Map to [-1,1] with a slight squash for aspect ratio
-                let u = (Float(col) / Float(columns - 1)) * 2 - 1
-                let v = ((Float(row) / Float(rows - 1)) * 2 - 1) * -1
+        // Pre-compute the rotated eye origin (same for every ray)
+        let eyeOrigin = rotate(SIMD3<Float>(0, 0, 5),
+                               cosA: cosA, sinA: sinA, cosB: cosB, sinB: sinB)
+        let key  = SIMD3<Float>(0.6, 0.8, -1).normalized
+        let fill = SIMD3<Float>(-1, -0.4, 0.6).normalized
 
-                // Ray origin + direction (simple orthographic projection)
+        let cols = columns, rows_ = rows
+        // Band is 20% taller than one third so the shape isn't clipped
+        let bandRows = Int(Float(rows_) * 0.4)
+        let startRow = (rows_ - bandRows) / 2  // centred vertically
+        // Parallelise across rows — each row is independent
+        DispatchQueue.concurrentPerform(iterations: rows_) { row in
+            guard row >= startRow && row < startRow + bandRows else { return }
+            for col in 0 ..< cols {
+                // Map v to [-1.2, 1.2] — 20% larger scene viewport, fits inside the wider band
+                let u = (Float(col) / Float(cols - 1)) * 2 - 1
+                let t = Float(row - startRow) / Float(bandRows - 1)
+                let v = ((t * 2 - 1) * -1) * 1.2
+
                 let rayDir = SIMD3<Float>(u * 1.6, v, -1).normalized
-
-                // Analytically solve torus intersection (quartic, simplified)
-                // We use the standard torus equation around the Y axis:
-                //   (sqrt(x^2+z^2) - R)^2 + y^2 = r^2
-                // but rotated by A around x and B around z.
-
-                // Rotate the ray direction into torus local space
                 let d = rotate(rayDir, cosA: cosA, sinA: sinA, cosB: cosB, sinB: sinB)
-                let o = SIMD3<Float>(0, 0, 5)       // eye is at z=5
-                let oo = rotate(o, cosA: cosA, sinA: sinA, cosB: cosB, sinB: sinB)
 
-                if let (t, normal) = intersectTorus(origin: oo, dir: d, R: R, r: r) {
-                    // Simple diffuse shading
-                    let light = SIMD3<Float>(0.6, 0.6, -1).normalized
-                    let diff  = max(0, dot(normal, -light))
-                    let bright = 0.1 + 0.9 * diff
-                    _ = t
-                    set(col: col, row: row, value: bright)
+                if let (_, normal) = intersectTorus(origin: eyeOrigin, dir: d, R: R, r: r) {
+                    let diffKey  = max(0, dot(normal, -key))
+                    let diffFill = max(0, dot(normal, -fill))
+                    let bright = 0.18 + 0.72 * diffKey + 0.28 * diffFill
+                    // Each (col, row) maps to a unique index — no data race
+                    brightness[row * cols + col] = max(0, min(1, bright))
                 }
             }
         }
@@ -137,9 +138,6 @@ class TorusRenderer: ASCIIRenderer {
         func f(_ t: Float) -> Float {
             return ((((c4*t + c3)*t + c2)*t + c1)*t + c0)
         }
-        func df(_ t: Float) -> Float {
-            return (((4*c4*t + 3*c3)*t + 2*c2)*t + c1)
-        }
 
         var best: Float? = nil
         // Scan from t=0.1 to t=20 looking for sign changes
@@ -179,20 +177,31 @@ class CubeRenderer: ASCIIRenderer {
         for i in brightness.indices { brightness[i] = 0 }
 
         // Build rotation matrix
-        let rot = makeRotation(A: A, B: B, C: C)
+        let rot  = makeRotation(A: A, B: B, C: C)
+        let key  = SIMD3<Float>(0.577, 0.707, -0.577).normalized
+        let fill = SIMD3<Float>(-0.707, -0.3, 0.577).normalized
 
-        for row in 0 ..< rows {
-            for col in 0 ..< columns {
-                let u = (Float(col) / Float(columns - 1)) * 2 - 1
-                let v = ((Float(row) / Float(rows - 1)) * 2 - 1) * -1
+        let cols = columns, rows_ = rows
+        // A rotated cube's corners reach halfSize*sqrt(3) ≈ 1.66 in world space.
+        // Scale the scene viewport to ±1.66 and size the band to fit exactly.
+        let vScale: Float = 0.96 * sqrt(3)          // ≈ 1.66
+        let bandRows = Int(Float(rows_) * (vScale / 1.5))  // band proportional to vScale
+        let startRow = (rows_ - bandRows) / 2       // centred vertically
+        DispatchQueue.concurrentPerform(iterations: rows_) { row in
+            guard row >= startRow && row < startRow + bandRows else { return }
+            for col in 0 ..< cols {
+                let u = (Float(col) / Float(cols - 1)) * 2 - 1
+                let t = Float(row - startRow) / Float(bandRows - 1)
+                let v = ((t * 2 - 1) * -1) * vScale
 
                 let rayOrigin = SIMD3<Float>(u * 1.6, v, 5)
                 let rayDir    = SIMD3<Float>(0, 0, -1)
 
-                if let (_, normal) = intersectCube(origin: rayOrigin, dir: rayDir, rot: rot, halfSize: 1.2) {
-                    let light = SIMD3<Float>(0.577, 0.577, -0.577)
-                    let diff  = max(0, dot(normal, -light))
-                    set(col: col, row: row, value: 0.15 + 0.85 * diff)
+                if let (_, normal) = intersectCube(origin: rayOrigin, dir: rayDir, rot: rot, halfSize: 0.694) {
+                    let diffKey  = max(0, dot(normal, -key))
+                    let diffFill = max(0, dot(normal, -fill))
+                    // Each (col, row) maps to a unique index — no data race
+                    brightness[row * cols + col] = max(0, min(1, 0.18 + 0.68 * diffKey + 0.28 * diffFill))
                 }
             }
         }
