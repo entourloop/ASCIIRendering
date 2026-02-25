@@ -7,15 +7,42 @@
 
 import SwiftUI
 
+enum RendererChoice: String, CaseIterable, Identifiable {
+    case torus = "Torus"
+    case cube  = "Cube"
+    var id: Self { self }
+}
+
 struct ContentView: View {
-    var body: some View {
-        VStack {
-            Image(systemName: "globe")
-                .imageScale(.large)
-                .foregroundStyle(.tint)
-            Text("Hello, world!")
+    @State private var choice: RendererChoice = .torus
+
+    // Keep renderers alive across SwiftUI updates
+    @State private var torusRenderer = TorusRenderer()
+    @State private var cubeRenderer  = CubeRenderer()
+
+    private var activeRenderer: ASCIIRenderer {
+        switch choice {
+        case .torus: return torusRenderer
+        case .cube:  return cubeRenderer
         }
-        .padding()
+    }
+
+    var body: some View {
+        ZStack(alignment: .bottom) {
+            Color.black.ignoresSafeArea()
+
+            ASCIIMetalView(renderer: activeRenderer)
+                .ignoresSafeArea()
+
+            Picker("Shape", selection: $choice) {
+                ForEach(RendererChoice.allCases) { c in
+                    Text(c.rawValue).tag(c)
+                }
+            }
+            .pickerStyle(.segmented)
+            .padding()
+            .background(.ultraThinMaterial)
+        }
     }
 }
 
